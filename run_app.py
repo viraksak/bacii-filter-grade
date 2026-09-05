@@ -32,7 +32,24 @@ def open_browser():
     except Exception as e:
         print(f"Could not automatically open browser: {e}")
 
+import socket
+import subprocess
+
+def free_port(port: int = 8000):
+    """If port is occupied, automatically terminate the old process on Windows."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.settimeout(0.5)
+            if s.connect_ex(("127.0.0.1", port)) == 0:
+                if sys.platform == "win32":
+                    cmd = f'for /f "tokens=5" %a in (\'netstat -aon ^| findstr ":{port} " ^| findstr "LISTENING"\') do taskkill /F /PID %a'
+                    subprocess.run(cmd, shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    time.sleep(1)
+    except Exception:
+        pass
+
 if __name__ == "__main__":
+    free_port(8000)
     import uvicorn
     threading.Thread(target=open_browser, daemon=True).start()
     print("=" * 65)
