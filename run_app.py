@@ -38,13 +38,16 @@ import subprocess
 def free_port(port: int = 8000):
     """If port is occupied, automatically terminate the old process on Windows."""
     try:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.settimeout(0.5)
-            if s.connect_ex(("127.0.0.1", port)) == 0:
-                if sys.platform == "win32":
-                    cmd = f'for /f "tokens=5" %a in (\'netstat -aon ^| findstr ":{port} " ^| findstr "LISTENING"\') do taskkill /F /PID %a'
-                    subprocess.run(cmd, shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                    time.sleep(1)
+        if sys.platform == "win32":
+            out = subprocess.check_output("netstat -ano", shell=True).decode("utf-8", errors="ignore")
+            for line in out.splitlines():
+                if f":{port}" in line and "LISTENING" in line:
+                    parts = line.strip().split()
+                    pid = parts[-1]
+                    if pid.isdigit() and int(pid) != os.getpid():
+                        print(f">> Freeing port {port} from previous process (PID {pid})...")
+                        subprocess.run(f"taskkill /F /PID {pid}", shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        time.sleep(1)
     except Exception:
         pass
 
