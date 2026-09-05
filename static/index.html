@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="km" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Bac ii filter by SAK — ប្រព័ន្ធស្រង់ទិន្នន័យពិន្ទុបាក់ឌុប</title>
+  <meta name="description" content="AI & OCR Powered High School Examination Result Table Extractor with Khmer Unicode and Color Grade Recognition.">
+  
+  <!-- Google Fonts: Outfit (Latin) & Kantumruy Pro (Khmer) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Kantumruy+Pro:ital,wght@0,300;0,400;0,500;0,600;0,700;1,400&family=Outfit:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <!-- Ambient background glow elements -->
+  <div class="glow-orb glow-1"></div>
+  <div class="glow-orb glow-2"></div>
+
+  <div class="app-container">
+    <!-- Top Header -->
+    <header class="app-header">
+      <div class="header-brand">
+        <div class="logo-badge">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+            <polyline points="14 2 14 8 20 8"></polyline>
+            <line x1="16" y1="13" x2="8" y2="13"></line>
+            <line x1="16" y1="17" x2="8" y2="17"></line>
+            <polyline points="10 9 9 9 8 9"></polyline>
+          </svg>
+        </div>
+        <div>
+          <h1 class="app-title">Bac ii filter by SAK <span class="khmer-title">ប្រព័ន្ធស្រង់ទិន្នន័យពិន្ទុបាក់ឌុប</span></h1>
+          <p class="app-subtitle">OCR Table & Grade Extraction Engine for Khmer National Diploma PDF Documents</p>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <div class="status-chip" id="tesseract-chip" title="Tesseract OCR Engine Status">
+          <span class="pulse-dot"></span>
+          <span id="ocr-status-text">OCR Engine: Ready</span>
+        </div>
+        <button id="theme-toggle-btn" class="icon-button" title="Toggle Dark/Light Mode" aria-label="Toggle Theme">
+          <span id="theme-icon">🌙</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Grid -->
+    <main class="dashboard-grid">
+      <!-- Left Column: Controls & Configuration -->
+      <aside class="control-panel">
+        <!-- Document Selection Card -->
+        <section class="panel-card" id="document-section">
+          <div class="card-header">
+            <span class="card-icon">📄</span>
+            <h2>ឯកសារ PDF (Document)</h2>
+          </div>
+          <div class="card-body">
+            <div class="form-group">
+              <label for="pdf-select">ជ្រើសរើសឯកសារ (Select PDF):</label>
+              <select id="pdf-select" class="form-control select-control">
+                <option value="">កំពុងផ្ទុកឯកសារ...</option>
+              </select>
+            </div>
+
+            <!-- Upload Dropzone -->
+            <div class="upload-dropzone" id="upload-dropzone">
+              <input type="file" id="pdf-file-input" accept=".pdf" class="file-input-hidden">
+              <div class="dropzone-content">
+                <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                  <polyline points="17 8 12 3 7 8"></polyline>
+                  <line x1="12" y1="3" x2="12" y2="15"></line>
+                </svg>
+                <p>ទម្លាក់ឯកសារ PDF នៅទីនេះ ឬ <span class="browse-link">ចុចស្វែងរក</span></p>
+                <span class="dropzone-hint">គាំទ្រឯកសារលទ្ធផលបាក់ឌុបផ្លូវការ (.pdf)</span>
+              </div>
+            </div>
+            
+            <div id="selected-doc-meta" class="doc-meta-badge hidden">
+              <span id="doc-meta-name">document.pdf</span>
+              <span id="doc-meta-pages">270 Pages</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- Search / Filter Card -->
+        <section class="panel-card" id="filter-section">
+          <div class="card-header">
+            <span class="card-icon">🔍</span>
+            <h2>ស្វែងរកតាមអាគតដ្ឋាន (Filter)</h2>
+          </div>
+          <div class="card-body">
+            <div class="form-group">
+              <label for="search-input">ពាក្យគន្លឹះស្វែងរក (Search Keyword):</label>
+              <div class="input-with-clear">
+                <input type="text" id="search-input" class="form-control" value="ចំការលើ" placeholder="ឧទាហរណ៍៖ ចំការលើ, ស្គន់, ឬទុកទទេដើម្បីស្រង់ទាំងអស់">
+                <button type="button" id="clear-search-btn" class="clear-btn">&times;</button>
+              </div>
+            </div>
+
+            <div class="preset-pills">
+              <span class="preset-label">ពាក្យគន្លឹះរហ័ស:</span>
+              <button type="button" class="preset-pill active" data-search="ចំការលើ">ចំការលើ</button>
+              <button type="button" class="preset-pill" data-search="ស្គន់">ស្គន់</button>
+              <button type="button" class="preset-pill" data-search="បាធាយ">បាធាយ</button>
+              <button type="button" class="preset-pill" data-search="">ទាំងអស់ (All)</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Page Range Selection Card -->
+        <section class="panel-card" id="pagerange-section">
+          <div class="card-header">
+            <span class="card-icon">📑</span>
+            <h2>ជម្រើសទំព័រ (Page Range)</h2>
+          </div>
+          <div class="card-body">
+            <div class="radio-options">
+              <label class="radio-card">
+                <input type="radio" name="page-mode" value="single" checked>
+                <div class="radio-content">
+                  <div class="radio-title">សាកល្បងទំព័រមួយ (Test Page)</div>
+                  <div class="radio-desc">ដំណើរការលឿនសម្រាប់ត្រួតពិនិត្យ (Default: Page 33)</div>
+                </div>
+              </label>
+
+              <label class="radio-card">
+                <input type="radio" name="page-mode" value="first10">
+                <div class="radio-content">
+                  <div class="radio-title">១០ ទំព័រដំបូង (First 10 Pages)</div>
+                  <div class="radio-desc">ទំព័រ ១ ដល់ ១០</div>
+                </div>
+              </label>
+
+              <label class="radio-card">
+                <input type="radio" name="page-mode" value="all">
+                <div class="radio-content">
+                  <div class="radio-title">ទំព័រទាំងអស់ (All Pages)</div>
+                  <div class="radio-desc" id="all-pages-desc">ទំព័រ ១ ដល់ ២៧០ (អាចចំណាយពេល ៤០-៥០ នាទី)</div>
+                </div>
+              </label>
+
+              <label class="radio-card">
+                <input type="radio" name="page-mode" value="custom">
+                <div class="radio-content">
+                  <div class="radio-title">កំណត់តាមបំណង (Custom Range)</div>
+                  <div class="radio-desc">ឧទាហរណ៍៖ 1-5, 33, 40-45</div>
+                </div>
+              </label>
+            </div>
+
+            <div class="form-group" id="custom-page-input-wrap">
+              <label for="page-range-input" id="page-input-label">លេខទំព័រ (Page Number):</label>
+              <input type="text" id="page-range-input" class="form-control" value="33" placeholder="33">
+            </div>
+          </div>
+        </section>
+
+        <!-- Start / Cancel Execution Controls -->
+        <div class="action-buttons-wrap">
+          <button id="start-btn" class="btn btn-primary btn-large">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
+              <polygon points="5 3 19 12 5 21 5 3"></polygon>
+            </svg>
+            <span>ចាប់ផ្ដើមស្រង់ទិន្នន័យ (Start Extraction)</span>
+          </button>
+
+          <button id="cancel-btn" class="btn btn-danger btn-large hidden">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
+              <rect x="6" y="6" width="12" height="12"></rect>
+            </svg>
+            <span>បញ្ឈប់ (Cancel)</span>
+          </button>
+        </div>
+      </aside>
+
+      <!-- Right Column: Live Monitor, Analytics & Results -->
+      <section class="results-panel">
+        <!-- Live Progress Card -->
+        <div class="panel-card progress-card hidden" id="progress-card">
+          <div class="progress-top">
+            <div>
+              <div class="progress-title" id="progress-title">កំពុងដំណើរការស្រង់ទិន្នន័យ...</div>
+              <div class="progress-subtitle" id="progress-subtitle">ទំព័រទី 1 នៃ 1</div>
+            </div>
+            <div class="progress-percent" id="progress-percent">0%</div>
+          </div>
+
+          <div class="progress-bar-track">
+            <div class="progress-bar-fill" id="progress-bar-fill" style="width: 0%"></div>
+          </div>
+
+          <div class="progress-stats">
+            <div class="stat-pill">⏱ រយៈពេល: <span id="time-elapsed">00:00</span></div>
+            <div class="stat-pill">🎯 បានរកឃើញ: <strong id="live-found-count">0</strong> នាក់</div>
+            <button id="toggle-logs-btn" class="btn-text">បង្ហាញកំណត់ហេតុ (Logs) ▾</button>
+          </div>
+
+          <!-- Collapsible Terminal Log -->
+          <div class="terminal-log hidden" id="terminal-log">
+            <div class="log-output" id="log-output">
+              <div class="log-entry system">ប្រព័ន្ធបានត្រៀមរួចរាល់...</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Analytics Overview Cards -->
+        <div class="analytics-grid" id="analytics-grid">
+          <div class="metric-card metric-total">
+            <div class="metric-icon">👥</div>
+            <div class="metric-content">
+              <div class="metric-label">សិស្សសរុប (Total Students)</div>
+              <div class="metric-value" id="metric-total-val">0</div>
+            </div>
+          </div>
+
+          <div class="metric-card metric-science">
+            <div class="metric-icon">🔬</div>
+            <div class="metric-content">
+              <div class="metric-label">វិទ្យាសាស្រ្ត (Science)</div>
+              <div class="metric-value" id="metric-science-val">0</div>
+            </div>
+          </div>
+
+          <div class="metric-card metric-social">
+            <div class="metric-icon">📚</div>
+            <div class="metric-content">
+              <div class="metric-label">វិទ្យាសាស្រ្តសង្គម (Social)</div>
+              <div class="metric-value" id="metric-social-val">0</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Grade Distribution Chart Bar -->
+        <div class="panel-card grade-stats-card" id="grade-stats-card">
+          <div class="card-header">
+            <span class="card-icon">📊</span>
+            <h3>ការបែងចែកនិទ្ទេសរួម (Overall Grade Distribution)</h3>
+          </div>
+          <div class="grade-pills-row">
+            <div class="grade-badge-card grade-a">
+              <span class="grade-letter">A</span>
+              <span class="grade-count" id="count-grade-a">0</span>
+              <span class="grade-color-tag">ក្រហម (Red)</span>
+            </div>
+            <div class="grade-badge-card grade-b">
+              <span class="grade-letter">B</span>
+              <span class="grade-count" id="count-grade-b">0</span>
+              <span class="grade-color-tag">ផ្កាឈូក (Magenta)</span>
+            </div>
+            <div class="grade-badge-card grade-c">
+              <span class="grade-letter">C</span>
+              <span class="grade-count" id="count-grade-c">0</span>
+              <span class="grade-color-tag">ក្រហមចាស់ (Dark Red)</span>
+            </div>
+            <div class="grade-badge-card grade-d">
+              <span class="grade-letter">D</span>
+              <span class="grade-count" id="count-grade-d">0</span>
+              <span class="grade-color-tag">បៃតង (Green)</span>
+            </div>
+            <div class="grade-badge-card grade-e">
+              <span class="grade-letter">E</span>
+              <span class="grade-count" id="count-grade-e">0</span>
+              <span class="grade-color-tag">ខៀវ (Blue)</span>
+            </div>
+            <div class="grade-badge-card grade-f">
+              <span class="grade-letter">F</span>
+              <span class="grade-count" id="count-grade-f">0</span>
+              <span class="grade-color-tag">ខ្មៅ (Black)</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Results Table Card -->
+        <div class="panel-card table-card" id="table-card">
+          <div class="table-top-toolbar">
+            <!-- Stream Filter Tabs -->
+            <div class="stream-tabs">
+              <button class="stream-tab active" data-tab="all" id="tab-all">ទាំងអស់ (All) <span class="tab-badge" id="tab-badge-all">0</span></button>
+              <button class="stream-tab" data-tab="science" id="tab-science">វិទ្យាសាស្រ្ត (Science) <span class="tab-badge" id="tab-badge-sci">0</span></button>
+              <button class="stream-tab" data-tab="social" id="tab-social">វិទ្យាសាស្រ្តសង្គម (Social) <span class="tab-badge" id="tab-badge-soc">0</span></button>
+            </div>
+
+            <!-- Table Search & Export -->
+            <div class="table-actions">
+              <input type="text" id="table-search-input" class="form-control table-filter-input" placeholder="ស្វែងរកក្នុងតារាង...">
+              
+              <div class="export-group">
+                <button id="export-csv-btn" class="btn btn-secondary" title="ទាញយកជាឯកសារ CSV (UTF-8 with BOM)" disabled>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                    <polyline points="7 10 12 15 17 10"></polyline>
+                    <line x1="12" y1="15" x2="12" y2="3"></line>
+                  </svg>
+                  <span>CSV</span>
+                </button>
+
+                <button id="export-excel-btn" class="btn btn-success" title="ទាញយកជាឯកសារ Excel (មាន ២ សន្លឹក)" disabled>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                    <polyline points="14 2 14 8 20 8"></polyline>
+                    <line x1="8" y1="13" x2="16" y2="13"></line>
+                    <line x1="8" y1="17" x2="16" y2="17"></line>
+                  </svg>
+                  <span>Excel (.xlsx)</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Scrollable Table Wrap -->
+          <div class="table-responsive" id="table-wrap">
+            <table class="data-table" id="results-table">
+              <thead>
+                <tr>
+                  <th>ទំព័រ</th>
+                  <th>ផ្នែក</th>
+                  <th>លេខ</th>
+                  <th>គោត្តនាម និង នាម</th>
+                  <th>ភេទ</th>
+                  <th>អាគតដ្ឋាន</th>
+                  <th>ថ្ងៃកំណើត</th>
+                  <th title="អក្សរសាស្ត្រខ្មែរ">ខ្មែរ</th>
+                  <th title="គណិតវិទ្យា">គណិត</th>
+                  <th title="គីមីវិទ្យា">គីមី</th>
+                  <th title="រូបវិទ្យា">រូប</th>
+                  <th title="ជីវវិទ្យា">ជីវ</th>
+                  <th title="ប្រវត្តិវិទ្យា">ប្រវត្តិ</th>
+                  <th title="ភាសាបរទេស">ភាសា</th>
+                  <th>លទ្ធផល</th>
+                  <th>និទ្ទេស</th>
+                  <th>ផ្សេងៗ</th>
+                </tr>
+              </thead>
+              <tbody id="table-body">
+                <tr class="empty-row">
+                  <td colspan="17">
+                    <div class="empty-state">
+                      <div class="empty-icon">📋</div>
+                      <h3>មិនទាន់មានទិន្នន័យនៅឡើយទេ</h3>
+                      <p>សូមជ្រើសរើសឯកសារ PDF និងកំណត់ជម្រើស រួចចុច "ចាប់ផ្ដើមស្រង់ទិន្នន័យ" ដើម្បីដំណើរការ</p>
+                    </div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          
+          <div class="table-footer">
+            <span id="table-rows-info">បង្ហាញ 0 ជួរដេក</span>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Student Detail Modal -->
+    <div class="modal-overlay hidden" id="student-modal">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3>ព័ត៌មានលម្អិតបេក្ខជន (Candidate Details)</h3>
+          <button class="modal-close-btn" id="modal-close-btn">&times;</button>
+        </div>
+        <div class="modal-body" id="modal-body">
+          <!-- Populated by JS -->
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
