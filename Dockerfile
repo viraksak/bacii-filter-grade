@@ -23,9 +23,6 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy project files
 COPY . .
 
-# Set TESSDATA_PREFIX to our bundled tessdata directory
-ENV TESSDATA_PREFIX=/app/tessdata
-
 # Expose default port
 EXPOSE 8000
 

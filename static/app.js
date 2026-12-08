@@ -7,8 +7,11 @@
 
   // Application State
   const state = {
+    sourceMode: 'pdf', // 'pdf' or 'images'
     pdfFiles: [],
     selectedPdf: null,
+    imageBatchId: null,
+    batchImages: [],
     currentJobId: null,
     eventSource: null,
     startTime: null,
@@ -33,13 +36,30 @@
     themeIcon: document.getElementById('theme-icon'),
     ocrStatusText: document.getElementById('ocr-status-text'),
 
-    // Document
+    // Source Switcher & Document
+    sourceModeTabs: document.querySelectorAll('.source-mode-tab'),
+    pdfSourcePanel: document.getElementById('pdf-source-panel'),
+    imagesSourcePanel: document.getElementById('images-source-panel'),
+    pageRangeSection: document.getElementById('pagerange-section'),
     pdfSelect: document.getElementById('pdf-select'),
     uploadDropzone: document.getElementById('upload-dropzone'),
     pdfFileInput: document.getElementById('pdf-file-input'),
     selectedDocMeta: document.getElementById('selected-doc-meta'),
     docMetaName: document.getElementById('doc-meta-name'),
     docMetaPages: document.getElementById('doc-meta-pages'),
+
+    // Images / Facebook
+    fbUrlInput: document.getElementById('fb-url-input'),
+    fetchFbBtn: document.getElementById('fetch-fb-btn'),
+    fbFetchStatus: document.getElementById('fb-fetch-status'),
+    fbBookmarkletLink: document.getElementById('fb-bookmarklet-link'),
+    copyBookmarkletBtn: document.getElementById('copy-bookmarklet-btn'),
+    imageUploadDropzone: document.getElementById('image-upload-dropzone'),
+    imageFileInput: document.getElementById('image-file-input'),
+    imageBatchPreview: document.getElementById('image-batch-preview'),
+    imageBatchCount: document.getElementById('image-batch-count'),
+    clearImagesBtn: document.getElementById('clear-images-btn'),
+    imageThumbGrid: document.getElementById('image-thumb-grid'),
 
     // Filter & Search
     searchInput: document.getElementById('search-input'),
@@ -108,6 +128,7 @@
   async function init() {
     initTheme();
     setupEventListeners();
+    initFbPostMessageBridge();
     await fetchSystemInfo();
   }
 
@@ -177,12 +198,91 @@
     elements.allPagesDesc.textContent = `ទំព័រ ១ ដល់ ${state.selectedPdf.pages} (សរុប ${state.selectedPdf.pages} ទំព័រ)`;
   }
 
+  function switchSourceMode(mode) {
+    state.sourceMode = mode;
+    elements.sourceModeTabs.forEach((tab) => {
+      tab.classList.toggle('active', tab.getAttribute('data-source') === mode);
+    });
+    if (mode === 'images') {
+      elements.pdfSourcePanel.classList.add('hidden');
+      elements.imagesSourcePanel.classList.remove('hidden');
+      elements.pageRangeSection.classList.add('hidden');
+    } else {
+      elements.pdfSourcePanel.classList.remove('hidden');
+      elements.imagesSourcePanel.classList.add('hidden');
+      elements.pageRangeSection.classList.remove('hidden');
+    }
+  }
+
   // ============================================================
   // EVENT LISTENERS
   // ============================================================
   function setupEventListeners() {
     // Theme toggle
     elements.themeToggleBtn.addEventListener('click', toggleTheme);
+
+    // Source mode tabs
+    elements.sourceModeTabs.forEach((tab) => {
+      tab.addEventListener('click', () => {
+        switchSourceMode(tab.getAttribute('data-source'));
+      });
+    });
+
+    // Facebook / URL fetch
+    elements.fetchFbBtn.addEventListener('click', fetchFacebookImages);
+    initBookmarklet();
+
+    // Image dropzone upload
+    elements.imageUploadDropzone.addEventListener('click', () => {
+      elements.imageFileInput.click();
+    });
+
+    elements.imageUploadDropzone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      elements.imageUploadDropzone.classList.add('dragover');
+    });
+
+    elements.imageUploadDropzone.addEventListener('dragleave', () => {
+      elements.imageUploadDropzone.classList.remove('dragover');
+    });
+
+    elements.imageUploadDropzone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      elements.imageUploadDropzone.classList.remove('dragover');
+      if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+        handleImagesUpload(e.dataTransfer.files);
+      }
+    });
+
+    elements.imageFileInput.addEventListener('change', (e) => {
+      if (e.target.files && e.target.files.length > 0) {
+        handleImagesUpload(e.target.files);
+        e.target.value = '';
+      }
+    });
+
+    elements.clearImagesBtn.addEventListener('click', clearImageBatch);
+
+    // Clipboard Ctrl+V paste for images
+    document.addEventListener('paste', (e) => {
+      const items = e.clipboardData && e.clipboardData.items;
+      if (!items) return;
+      const pastedFiles = [];
+      for (let i = 0; i < items.length; i++) {
+        if (items[i].type && items[i].type.startsWith('image/')) {
+          const blob = items[i].getAsFile();
+          if (blob) {
+            const ext = (blob.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
+            pastedFiles.push(new File([blob], `pasted_${Date.now()}_${i}.${ext}`, { type: blob.type }));
+          }
+        }
+      }
+      if (pastedFiles.length > 0) {
+        e.preventDefault();
+        switchSourceMode('images');
+        handleImagesUpload(pastedFiles);
+      }
+    });
 
     // Dropdown change
     elements.pdfSelect.addEventListener('change', (e) => {
@@ -340,40 +440,459 @@
   }
 
   // ============================================================
-  // START / CANCEL EXTRACTION
+  // IMAGE BATCH & FACEBOOK FETCH
   // ============================================================
-  async function startExtraction() {
-    if (!state.selectedPdf) {
-      alert('សូមជ្រើសរើសឯកសារ PDF ជាមុនសិន!');
+  function initFbPostMessageBridge() {
+    window.addEventListener('message', (e) => {
+      if (!e.data || e.data.type !== 'BACII_FB_URLS' || !Array.isArray(e.data.urls)) return;
+      const urls = e.data.urls.filter((u) => typeof u === 'string' && u.trim());
+      if (urls.length === 0) return;
+      switchSourceMode('images');
+      elements.fbUrlInput.value = urls.join('\n');
+      showFbStatus(`បានទទួល ${urls.length} តំណភ្ជាប់រូបភាពពី Facebook! កំពុងទាញយក...`, 'info');
+      fetchFacebookImages();
+    });
+
+    if (window.opener && !window.opener.closed) {
+      try {
+        window.opener.postMessage({ type: 'BACII_APP_READY' }, '*');
+      } catch (_) {}
+    }
+  }
+
+  function buildBookmarkletCode() {
+    const appOrigin = window.location.origin;
+    const fn = function (APP_ORIGIN) {
+      var oldBox = document.getElementById('bacii-collector-box');
+      if (oldBox) {
+        oldBox.remove();
+        window.__baciiFbCollector = false;
+      }
+      window.__baciiFbCollector = true;
+      var urls = [];
+      var seenKeys = new Set();
+      var seenFbids = new Set();
+      var lastKey = null;
+      var lastFbid = null;
+      var collecting = false;
+      var idleTicks = 0;
+      var lastCount = 0;
+      var sentOnce = false;
+      var timer = null;
+
+      var box = document.createElement('div');
+      box.id = 'bacii-collector-box';
+      box.style.cssText = 'position:fixed;top:16px;right:16px;z-index:2147483647;background:#0f172a;color:#f8fafc;border:2px solid #6366f1;border-radius:12px;padding:14px 16px;font-family:sans-serif;font-size:13px;box-shadow:0 10px 30px rgba(0,0,0,.55);width:320px;';
+      box.innerHTML = '<div style="font-weight:700;margin-bottom:4px;">BacII FB Image Collector</div>'
+        + '<div id="bacii-st" style="color:#94a3b8;margin-bottom:10px;">Ready (0 images) - Click Start</div>'
+        + '<div style="display:flex;gap:6px;margin-bottom:8px;">'
+        + '<button id="bacii-start" style="flex:1;background:#10b981;color:#fff;border:none;border-radius:8px;padding:7px 10px;cursor:pointer;font-weight:700;">Start</button>'
+        + '<button id="bacii-stop" style="flex:1;background:#6366f1;color:#fff;border:none;border-radius:8px;padding:7px 10px;cursor:pointer;font-weight:700;">Stop & Copy</button>'
+        + '<button id="bacii-close" style="background:#334155;color:#fff;border:none;border-radius:8px;padding:7px 10px;cursor:pointer;">X</button>'
+        + '</div>'
+        + '<button id="bacii-send" style="width:100%;background:#0ea5e9;color:#fff;border:none;border-radius:8px;padding:7px 10px;cursor:pointer;font-weight:600;display:none;">Send to BacII Tool</button>'
+        + '<textarea id="bacii-out" style="display:none;width:100%;height:80px;margin-top:8px;background:#1e293b;color:#fff;border:1px solid #475569;border-radius:6px;font-size:11px;"></textarea>';
+      document.body.appendChild(box);
+
+      var st = box.querySelector('#bacii-st');
+      var out = box.querySelector('#bacii-out');
+      var sendBtn = box.querySelector('#bacii-send');
+
+      function getImageKey(s) {
+        try {
+          var u = new URL(s);
+          var parts = u.pathname.split('/');
+          return parts[parts.length - 1] || u.pathname;
+        } catch (err) {
+          return s;
+        }
+      }
+
+      function getCurrentFbid() {
+        try {
+          return new URL(window.location.href).searchParams.get('fbid');
+        } catch (err) {
+          return null;
+        }
+      }
+
+      function addUrl(s) {
+        if (!s || s.indexOf('scontent') === -1 || s.indexOf('static.') !== -1) return 'skip';
+        var key = getImageKey(s);
+        if (seenKeys.has(key)) {
+          if (lastKey && key !== lastKey && urls.length >= 2) {
+            return 'loop';
+          }
+          return 'same';
+        }
+        seenKeys.add(key);
+        lastKey = key;
+        urls.push(s);
+        return 'added';
+      }
+
+      function findNextButton() {
+        var btns = document.querySelectorAll('[aria-label]');
+        for (var i = 0; i < btns.length; i++) {
+          var lbl = (btns[i].getAttribute('aria-label') || '').toLowerCase();
+          if (lbl === 'next photo' || lbl === 'next' || lbl.indexOf('next photo') !== -1) {
+            if (btns[i].offsetParent !== null) return btns[i];
+          }
+        }
+        return null;
+      }
+
+      function scan() {
+        if (!collecting) return;
+        var nextBtn = findNextButton();
+        var imgs = document.querySelectorAll('img');
+        if (nextBtn) {
+          var fbid = getCurrentFbid();
+          if (fbid) {
+            if (seenFbids.has(fbid) && lastFbid && fbid !== lastFbid && urls.length >= 2) {
+              stopAndCopy(true);
+              return;
+            }
+            seenFbids.add(fbid);
+            lastFbid = fbid;
+          }
+          var best = null;
+          var bestArea = 0;
+          for (var i = 0; i < imgs.length; i++) {
+            var im = imgs[i];
+            var s = im.src || '';
+            if (s.indexOf('scontent') !== -1 && s.indexOf('static.') === -1 && im.offsetParent !== null) {
+              var rect = im.getBoundingClientRect();
+              var area = rect.width * rect.height;
+              if (rect.width >= 200 && rect.height >= 200 && area > bestArea) {
+                bestArea = area;
+                best = s;
+              }
+            }
+          }
+          if (best) {
+            var res = addUrl(best);
+            if (res === 'loop') {
+              stopAndCopy(true);
+              return;
+            }
+          }
+        } else {
+          for (var j = 0; j < imgs.length; j++) {
+            var img = imgs[j];
+            if (img.naturalWidth >= 200 && img.naturalHeight >= 200) {
+              addUrl(img.src || '');
+            }
+          }
+        }
+        st.textContent = 'Collecting... (' + urls.length + ' images)';
+      }
+
+      function stopAndCopy(finishedRound) {
+        collecting = false;
+        if (timer) { clearInterval(timer); timer = null; }
+        var text = urls.join('\n');
+        out.value = text;
+        out.style.display = 'block';
+        out.select();
+        if (urls.length > 0) sendBtn.style.display = 'block';
+        var isRoundDone = (finishedRound === true);
+        var prefix = isRoundDone ? 'Finished 1 round! Copied ' : 'Stopped & Copied ';
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(function () {
+            st.textContent = prefix + urls.length + ' unique URLs!';
+          }).catch(function () {
+            st.textContent = (isRoundDone ? 'Finished 1 round (' : 'Stopped (') + urls.length + ' URLs). Press Ctrl+C below.';
+          });
+        } else {
+          st.textContent = (isRoundDone ? 'Finished 1 round (' : 'Stopped (') + urls.length + ' URLs). Press Ctrl+C below.';
+        }
+      }
+
+      function step() {
+        if (!collecting) return;
+        scan();
+        var nextBtn = findNextButton();
+        if (nextBtn) {
+          nextBtn.click();
+        } else {
+          var move = Math.max(600, window.innerHeight * 0.85);
+          window.scrollBy(0, move);
+          var divs = document.querySelectorAll('[role="dialog"] div');
+          for (var i = 0; i < divs.length; i++) {
+            if (divs[i].scrollHeight > divs[i].clientHeight + 50) divs[i].scrollTop += move;
+          }
+        }
+        if (urls.length === lastCount) {
+          idleTicks++;
+          if (idleTicks >= 12) {
+            stopAndCopy();
+          }
+        } else {
+          lastCount = urls.length;
+          idleTicks = 0;
+        }
+      }
+
+      function startCollecting() {
+        urls = [];
+        seenKeys.clear();
+        seenFbids.clear();
+        lastKey = null;
+        lastFbid = null;
+        lastCount = 0;
+        idleTicks = 0;
+        collecting = true;
+        out.style.display = 'none';
+        sendBtn.style.display = 'none';
+        st.textContent = 'Starting from 0...';
+        if (timer) clearInterval(timer);
+        scan();
+        timer = setInterval(step, 850);
+      }
+
+      window.addEventListener('message', function (e) {
+        if (e.data && e.data.type === 'BACII_APP_READY' && e.source && !sentOnce) {
+          sentOnce = true;
+          e.source.postMessage({ type: 'BACII_FB_URLS', urls: urls }, '*');
+        }
+      });
+
+      sendBtn.onclick = function () {
+        sentOnce = false;
+        var win = window.open(APP_ORIGIN, 'bacii_filter_tool');
+        if (win) {
+          setTimeout(function () {
+            if (!sentOnce) {
+              try { win.postMessage({ type: 'BACII_FB_URLS', urls: urls }, '*'); } catch (err) {}
+            }
+          }, 1200);
+        }
+      };
+
+      box.querySelector('#bacii-start').onclick = startCollecting;
+      box.querySelector('#bacii-stop').onclick = stopAndCopy;
+      box.querySelector('#bacii-close').onclick = function () {
+        collecting = false;
+        if (timer) clearInterval(timer);
+        window.__baciiFbCollector = false;
+        box.remove();
+      };
+    };
+    return 'javascript:(' + fn.toString().replace(/\s+/g, ' ') + ')(' + JSON.stringify(appOrigin) + ');';
+  }
+
+  function initBookmarklet() {
+    if (!elements.fbBookmarkletLink) return;
+    const code = buildBookmarkletCode();
+    elements.fbBookmarkletLink.setAttribute('href', code);
+    elements.fbBookmarkletLink.addEventListener('click', async (e) => {
+      e.preventDefault();
+      try {
+        await navigator.clipboard.writeText(code);
+        showFbStatus('បានចម្លង Code! អូសប៊ូតុងទៅ Bookmarks Bar ឬ Paste ក្នុង URL Bookmark។', 'success');
+      } catch (_) {
+        showFbStatus('សូមអូសប៊ូតុង "🔖 Get FB Images" ទៅដាក់លើ Bookmarks Bar។', 'info');
+      }
+    });
+    if (elements.copyBookmarkletBtn) {
+      elements.copyBookmarkletBtn.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(code);
+          showFbStatus('បានចម្លង Bookmarklet Code!', 'success');
+        } catch (err) {
+          showFbStatus('សូមអូសប៊ូតុងទៅ Bookmarks Bar ផ្ទាល់។', 'warning');
+        }
+      });
+    }
+  }
+
+  function showFbStatus(msg, type = 'info') {
+    elements.fbFetchStatus.textContent = msg;
+    elements.fbFetchStatus.className = `fb-status-box ${type}`;
+    elements.fbFetchStatus.classList.remove('hidden');
+  }
+
+  function renderImageBatch() {
+    if (!state.batchImages || state.batchImages.length === 0) {
+      elements.imageBatchPreview.classList.add('hidden');
+      elements.imageThumbGrid.innerHTML = '';
+      elements.imageBatchCount.textContent = '0 រូបភាព';
       return;
     }
 
-    // Determine page range and mode
-    let pageMode = 'single';
-    elements.pageModeRadios.forEach((r) => {
-      if (r.checked) pageMode = r.value;
+    elements.imageBatchPreview.classList.remove('hidden');
+    elements.imageBatchCount.textContent = `${state.batchImages.length} រូបភាពបានត្រៀម`;
+    elements.imageThumbGrid.innerHTML = '';
+
+    const MAX_PREVIEW_THUMBS = 48;
+    const previewItems = state.batchImages.slice(0, MAX_PREVIEW_THUMBS);
+
+    previewItems.forEach((img) => {
+      const card = document.createElement('div');
+      card.className = 'image-thumb-item';
+      card.innerHTML = `
+        <img src="${img.preview_url}" alt="${img.name}" loading="lazy">
+        <button type="button" class="thumb-remove-btn" title="លុបរូបភាពនេះ">&times;</button>
+        <span class="thumb-name">${img.name}</span>
+      `;
+      card.querySelector('.thumb-remove-btn').addEventListener('click', () => removeBatchImage(img.name));
+      elements.imageThumbGrid.appendChild(card);
     });
 
-    let pageRange = '';
-    if (pageMode === 'single') {
-      pageRange = elements.pageRangeInput.value.trim() || '33';
-    } else if (pageMode === 'first10') {
-      pageMode = 'range';
-      pageRange = '1-10';
-    } else if (pageMode === 'custom') {
-      pageMode = 'custom';
-      pageRange = elements.pageRangeInput.value.trim();
-    } else if (pageMode === 'all') {
-      pageMode = 'all';
+    if (state.batchImages.length > MAX_PREVIEW_THUMBS) {
+      const more = document.createElement('div');
+      more.className = 'image-thumb-item image-thumb-more';
+      more.textContent = `+${state.batchImages.length - MAX_PREVIEW_THUMBS} ទៀត`;
+      elements.imageThumbGrid.appendChild(more);
+    }
+  }
+
+  async function handleImagesUpload(fileList) {
+    const formData = new FormData();
+    for (let i = 0; i < fileList.length; i++) {
+      formData.append('files', fileList[i]);
+    }
+    if (state.imageBatchId) {
+      formData.append('batch_id', state.imageBatchId);
     }
 
-    const payload = {
-      pdf_path: state.selectedPdf.path,
-      search_text: elements.searchInput.value.trim(),
-      page_mode: pageMode,
-      page_range: pageRange,
-      zoom: 2.5,
-    };
+    showFbStatus(`កំពុងបញ្ចូលរូបភាព ${fileList.length} ឯកសារ...`, 'info');
+    try {
+      const res = await fetch('/api/upload-images', {
+        method: 'POST',
+        body: formData,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Upload failed');
+
+      state.imageBatchId = data.batch_id;
+      state.batchImages = data.images || [];
+      renderImageBatch();
+      showFbStatus(`បានបញ្ចូលរូបភាពសរុប ${data.count} សន្លឹកដោយជោគជ័យ!`, 'success');
+    } catch (err) {
+      showFbStatus(`បរាជ័យ៖ ${err.message}`, 'error');
+    }
+  }
+
+  async function fetchFacebookImages() {
+    const rawUrls = elements.fbUrlInput.value.trim();
+    if (!rawUrls) {
+      showFbStatus('សូមបិទភ្ជាប់តំណភ្ជាប់ Facebook ឬ URL រូបភាពជាមុនសិន!', 'warning');
+      return;
+    }
+
+    elements.fetchFbBtn.disabled = true;
+    showFbStatus('កំពុងទាញយករូបភាពពីតំណភ្ជាប់...', 'info');
+
+    try {
+      const res = await fetch('/api/fetch-fb', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          urls: rawUrls,
+          batch_id: state.imageBatchId,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Fetch failed');
+
+      state.imageBatchId = data.batch_id;
+      state.batchImages = data.images || [];
+      renderImageBatch();
+
+      if (data.fetched > 0) {
+        const warnNote = data.warnings && data.warnings.length ? ` (${data.warnings[0]})` : '';
+        showFbStatus(`ទាញយកបាន ${data.fetched} រូបភាព (សរុប ${data.count} សន្លឹក)${warnNote}`, 'success');
+      } else {
+        const reason = (data.warnings && data.warnings[0]) || 'មិនអាចទាញយករូបភាពពីតំណភ្ជាប់នេះបានទេ។';
+        showFbStatus(reason, 'warning');
+      }
+    } catch (err) {
+      showFbStatus(`បរាជ័យ៖ ${err.message}`, 'error');
+    } finally {
+      elements.fetchFbBtn.disabled = false;
+    }
+  }
+
+  async function removeBatchImage(filename) {
+    if (!state.imageBatchId) return;
+    try {
+      const res = await fetch(`/api/batches/${state.imageBatchId}/images/${encodeURIComponent(filename)}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      state.batchImages = data.images || [];
+      renderImageBatch();
+    } catch (err) {
+      console.error('Failed to remove image:', err);
+    }
+  }
+
+  async function clearImageBatch() {
+    if (state.imageBatchId) {
+      try {
+        await fetch(`/api/batches/${state.imageBatchId}`, { method: 'DELETE' });
+      } catch (err) {
+        console.error(err);
+      }
+    }
+    state.imageBatchId = null;
+    state.batchImages = [];
+    elements.fbFetchStatus.classList.add('hidden');
+    renderImageBatch();
+  }
+
+  // ============================================================
+  // START / CANCEL EXTRACTION
+  // ============================================================
+  async function startExtraction() {
+    let payload;
+
+    if (state.sourceMode === 'images') {
+      if (!state.imageBatchId || state.batchImages.length === 0) {
+        alert('សូមទាញយក ឬបញ្ចូលរូបភាពយ៉ាងតិច ១ សន្លឹកជាមុនសិន!');
+        return;
+      }
+      payload = {
+        image_batch_id: state.imageBatchId,
+        search_text: elements.searchInput.value.trim(),
+        zoom: 2.5,
+      };
+    } else {
+      if (!state.selectedPdf) {
+        alert('សូមជ្រើសរើសឯកសារ PDF ជាមុនសិន!');
+        return;
+      }
+
+      // Determine page range and mode
+      let pageMode = 'single';
+      elements.pageModeRadios.forEach((r) => {
+        if (r.checked) pageMode = r.value;
+      });
+
+      let pageRange = '';
+      if (pageMode === 'single') {
+        pageRange = elements.pageRangeInput.value.trim() || '33';
+      } else if (pageMode === 'first10') {
+        pageMode = 'range';
+        pageRange = '1-10';
+      } else if (pageMode === 'custom') {
+        pageMode = 'custom';
+        pageRange = elements.pageRangeInput.value.trim();
+      } else if (pageMode === 'all') {
+        pageMode = 'all';
+      }
+
+      payload = {
+        pdf_path: state.selectedPdf.path,
+        search_text: elements.searchInput.value.trim(),
+        page_mode: pageMode,
+        page_range: pageRange,
+        zoom: 2.5,
+      };
+    }
 
     // Reset UI state
     resetStateForNewJob();

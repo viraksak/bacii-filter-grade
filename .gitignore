@@ -16,6 +16,9 @@ uploads/*
 !uploads/.gitkeep
 exports/*
 !exports/.gitkeep
+build/
+dist/
+*.spec
 
 # IDE and OS files
 .vscode/

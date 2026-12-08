@@ -1,25 +1,37 @@
+import io
 import os
+import re
+import shutil
 import sys
 import uuid
 import time
+import zipfile
 import asyncio
 import threading
-from typing import Dict, Any, List, Optional
+import base64
+import secrets
+from typing import Dict, Any, List, Optional, Union
 from concurrent.futures import ThreadPoolExecutor
 
 import fitz
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, BackgroundTasks
-from fastapi.responses import HTMLResponse, FileResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, FileResponse, StreamingResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.middleware.base import BaseHTTPMiddleware
 
 # Add current directory to path
-CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
+CURRENT_DIR = (
+    os.path.dirname(sys.executable)
+    if getattr(sys, "frozen", False)
+    else os.path.dirname(os.path.abspath(__file__))
+)
 if CURRENT_DIR not in sys.path:
     sys.path.insert(0, CURRENT_DIR)
 
 from core.extractor import CKLGradeExtractor, COLUMNS, GRADE_COLS
 from core.export import export_to_csv, export_to_excel
+from core.fb_fetcher import fetch_images_from_urls, ALLOWED_IMAGE_EXTS
 
 app = FastAPI(title="Bac ii filter by SAK", version="1.0.0")
 
@@ -27,9 +39,43 @@ app = FastAPI(title="Bac ii filter by SAK", version="1.0.0")
 STATIC_DIR = os.path.join(CURRENT_DIR, "static")
 EXPORTS_DIR = os.path.join(CURRENT_DIR, "exports")
 UPLOADS_DIR = os.path.join(CURRENT_DIR, "uploads")
+BATCHES_DIR = os.path.join(UPLOADS_DIR, "batches")
 os.makedirs(STATIC_DIR, exist_ok=True)
 os.makedirs(EXPORTS_DIR, exist_ok=True)
 os.makedirs(UPLOADS_DIR, exist_ok=True)
+os.makedirs(BATCHES_DIR, exist_ok=True)
+
+MAX_UPLOAD_BYTES = 80 * 1024 * 1024
+MAX_ZIP_UPLOAD_BYTES = 300 * 1024 * 1024
+
+
+class ShareAuthMiddleware(BaseHTTPMiddleware):
+    """Optional HTTP Basic Auth when APP_PASSWORD is set (used for friend sharing)."""
+
+    async def dispatch(self, request, call_next):
+        password = os.environ.get("APP_PASSWORD", "")
+        if not password:
+            return await call_next(request)
+        expected_user = os.environ.get("APP_USER", "friend")
+        header = request.headers.get("authorization", "")
+        ok = False
+        if header.lower().startswith("basic "):
+            try:
+                decoded = base64.b64decode(header.split(" ", 1)[1]).decode("utf-8")
+                user, _, pwd = decoded.partition(":")
+                ok = secrets.compare_digest(user, expected_user) and secrets.compare_digest(pwd, password)
+            except Exception:
+                ok = False
+        if not ok:
+            return Response(
+                content="Login required",
+                status_code=401,
+                headers={"WWW-Authenticate": 'Basic realm="Bac ii filter"'},
+            )
+        return await call_next(request)
+
+
+app.add_middleware(ShareAuthMiddleware)
 
 # Mount static files
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
@@ -39,9 +85,18 @@ executor = ThreadPoolExecutor(max_workers=2)
 
 # Global Job Registry
 class ExtractionJob:
-    def __init__(self, job_id: str, pdf_path: str, search_text: str, pages: List[int], zoom: float):
+    def __init__(
+        self,
+        job_id: str,
+        pdf_path: Optional[str],
+        search_text: str,
+        pages: List[int],
+        zoom: float,
+        image_paths: Optional[List[str]] = None,
+    ):
         self.job_id = job_id
         self.pdf_path = pdf_path
+        self.image_paths = image_paths or []
         self.search_text = search_text
         self.pages = pages
         self.zoom = zoom
@@ -139,7 +194,7 @@ async def get_system_info():
                         doc.close()
                         pdf_files.append({
                             "name": f,
-                            "path": full_path,
+                            "path": f,
                             "pages": pages,
                             "size_bytes": os.path.getsize(full_path),
                             "is_default": f == "document.pdf",
@@ -165,14 +220,35 @@ async def get_system_info():
     }
 
 
+def _allowed_pdf_dirs() -> List[str]:
+    return [os.path.realpath(UPLOADS_DIR), os.path.realpath(CURRENT_DIR)]
+
+
+def resolve_pdf_path(ref: str) -> str:
+    """Only open PDFs that live directly in the project folder or uploads/."""
+    name = os.path.basename((ref or "").replace("\\", "/"))
+    if not name or not name.lower().endswith(".pdf") or name in {".", ".."}:
+        raise HTTPException(status_code=400, detail="Invalid PDF name.")
+    for folder in _allowed_pdf_dirs():
+        candidate = os.path.realpath(os.path.join(folder, name))
+        if os.path.dirname(candidate) != folder:
+            continue
+        if os.path.isfile(candidate):
+            return candidate
+    raise HTTPException(status_code=404, detail="PDF file not found.")
+
+
 @app.post("/api/upload")
 async def upload_pdf(file: UploadFile = File(...)):
     """Upload a new PDF to the uploads folder."""
-    if not file.filename.lower().endswith(".pdf"):
+    original = os.path.basename((file.filename or "upload.pdf").replace("\\", "/"))
+    if not original.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF files are supported.")
 
-    file_path = os.path.join(UPLOADS_DIR, file.filename)
+    file_path = os.path.join(UPLOADS_DIR, original)
     content = await file.read()
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="PDF is too large (max 80 MB).")
     with open(file_path, "wb") as f:
         f.write(content)
 
@@ -181,19 +257,187 @@ async def upload_pdf(file: UploadFile = File(...)):
     doc.close()
 
     return {
-        "name": file.filename,
-        "path": file_path,
+        "name": original,
+        "path": original,
         "pages": pages,
         "size_bytes": len(content),
     }
 
 
 class ProcessRequest(BaseModel):
-    pdf_path: str
+    pdf_path: Optional[str] = None
+    image_batch_id: Optional[str] = None
     search_text: Optional[str] = "ចំការលើ"
     page_mode: str = "all" # all, single, range, custom
     page_range: Optional[str] = ""
     zoom: Optional[float] = 2.5
+
+
+class FetchFacebookRequest(BaseModel):
+    urls: Union[str, List[str]]
+    batch_id: Optional[str] = None
+
+
+def resolve_batch_dir(batch_id: str, create: bool = False) -> str:
+    clean_id = (batch_id or "").strip()
+    if not clean_id or not re.fullmatch(r"[a-zA-Z0-9_-]{4,64}", clean_id):
+        raise HTTPException(status_code=400, detail="Invalid batch ID.")
+    root = os.path.realpath(BATCHES_DIR)
+    candidate = os.path.realpath(os.path.join(root, clean_id))
+    if os.path.dirname(candidate) != root:
+        raise HTTPException(status_code=400, detail="Invalid batch path.")
+    if create:
+        os.makedirs(candidate, exist_ok=True)
+    elif not os.path.isdir(candidate):
+        raise HTTPException(status_code=404, detail="Image batch not found.")
+    return candidate
+
+
+def list_batch_images(batch_dir: str, batch_id: str) -> List[Dict[str, Any]]:
+    items: List[Dict[str, Any]] = []
+    if not os.path.isdir(batch_dir):
+        return items
+    for fname in sorted(os.listdir(batch_dir)):
+        ext = os.path.splitext(fname)[1].lower()
+        if ext in ALLOWED_IMAGE_EXTS:
+            full = os.path.join(batch_dir, fname)
+            if os.path.isfile(full):
+                items.append({
+                    "name": fname,
+                    "size_bytes": os.path.getsize(full),
+                    "preview_url": f"/api/batches/{batch_id}/images/{fname}",
+                })
+    return items
+
+
+@app.post("/api/upload-images")
+async def upload_images(
+    files: List[UploadFile] = File(...),
+    batch_id: Optional[str] = Form(None),
+):
+    """Upload one or more result images (or a .zip of images) into a batch."""
+    bid = batch_id.strip() if batch_id and batch_id.strip() else str(uuid.uuid4())[:10]
+    batch_dir = resolve_batch_dir(bid, create=True)
+    existing = list_batch_images(batch_dir, bid)
+    next_idx = len(existing) + 1
+    added = 0
+
+    for uf in files:
+        orig_name = os.path.basename((uf.filename or "image.png").replace("\\", "/"))
+        ext = os.path.splitext(orig_name)[1].lower()
+        content = await uf.read()
+        if not content:
+            continue
+        limit = MAX_ZIP_UPLOAD_BYTES if ext == ".zip" else MAX_UPLOAD_BYTES
+        if len(content) > limit:
+            raise HTTPException(status_code=413, detail=f"File {orig_name} is too large (max {limit // (1024 * 1024)} MB).")
+
+        if ext == ".zip":
+            try:
+                with zipfile.ZipFile(io.BytesIO(content)) as zf:
+                    for member in sorted(zf.namelist()):
+                        if member.endswith("/"):
+                            continue
+                        member_ext = os.path.splitext(member)[1].lower()
+                        if member_ext not in ALLOWED_IMAGE_EXTS:
+                            continue
+                        data = zf.read(member)
+                        if not data:
+                            continue
+                        out_name = f"img_{next_idx:03d}{member_ext}"
+                        with open(os.path.join(batch_dir, out_name), "wb") as out_f:
+                            out_f.write(data)
+                        next_idx += 1
+                        added += 1
+            except zipfile.BadZipFile:
+                raise HTTPException(status_code=400, detail=f"Invalid ZIP file: {orig_name}")
+        elif ext in ALLOWED_IMAGE_EXTS:
+            out_name = f"img_{next_idx:03d}{ext}"
+            with open(os.path.join(batch_dir, out_name), "wb") as out_f:
+                out_f.write(content)
+            next_idx += 1
+            added += 1
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unsupported file type: {orig_name}. Allowed: PNG, JPG, WEBP, BMP, TIFF, ZIP.",
+            )
+
+    if added == 0:
+        raise HTTPException(status_code=400, detail="No valid image files found in upload.")
+
+    images = list_batch_images(batch_dir, bid)
+    return {
+        "batch_id": bid,
+        "added": added,
+        "count": len(images),
+        "images": images,
+    }
+
+
+@app.post("/api/fetch-fb")
+async def fetch_facebook_images(req: FetchFacebookRequest):
+    """Fetch public result images from Facebook post/photo URLs or direct image URLs."""
+    if isinstance(req.urls, str):
+        url_list = [u.strip() for u in re.split(r"[\r\n]+", req.urls) if u.strip()]
+    else:
+        url_list = [u.strip() for u in req.urls if u and u.strip()]
+
+    if not url_list:
+        raise HTTPException(status_code=400, detail="Please provide at least one URL.")
+
+    bid = req.batch_id.strip() if req.batch_id and req.batch_id.strip() else str(uuid.uuid4())[:10]
+    batch_dir = resolve_batch_dir(bid, create=True)
+
+    loop = asyncio.get_event_loop()
+    fetch_res = await loop.run_in_executor(
+        executor,
+        fetch_images_from_urls,
+        url_list,
+        batch_dir,
+    )
+
+    images = list_batch_images(batch_dir, bid)
+    return {
+        "batch_id": bid,
+        "count": len(images),
+        "fetched": len(fetch_res.get("images", [])),
+        "images": images,
+        "warnings": fetch_res.get("warnings", []),
+        "blocked": fetch_res.get("blocked", False),
+    }
+
+
+@app.get("/api/batches/{batch_id}/images/{filename}")
+async def get_batch_image(batch_id: str, filename: str):
+    batch_dir = resolve_batch_dir(batch_id, create=False)
+    safe_name = os.path.basename(filename.replace("\\", "/"))
+    ext = os.path.splitext(safe_name)[1].lower()
+    if ext not in ALLOWED_IMAGE_EXTS:
+        raise HTTPException(status_code=400, detail="Invalid image filename.")
+    full_path = os.path.realpath(os.path.join(batch_dir, safe_name))
+    if os.path.dirname(full_path) != os.path.realpath(batch_dir) or not os.path.isfile(full_path):
+        raise HTTPException(status_code=404, detail="Image not found.")
+    return FileResponse(full_path)
+
+
+@app.delete("/api/batches/{batch_id}/images/{filename}")
+async def delete_batch_image(batch_id: str, filename: str):
+    batch_dir = resolve_batch_dir(batch_id, create=False)
+    safe_name = os.path.basename(filename.replace("\\", "/"))
+    full_path = os.path.realpath(os.path.join(batch_dir, safe_name))
+    if os.path.dirname(full_path) != os.path.realpath(batch_dir) or not os.path.isfile(full_path):
+        raise HTTPException(status_code=404, detail="Image not found.")
+    os.remove(full_path)
+    images = list_batch_images(batch_dir, batch_id)
+    return {"batch_id": batch_id, "count": len(images), "images": images}
+
+
+@app.delete("/api/batches/{batch_id}")
+async def delete_batch(batch_id: str):
+    batch_dir = resolve_batch_dir(batch_id, create=False)
+    shutil.rmtree(batch_dir, ignore_errors=True)
+    return {"status": "deleted", "batch_id": batch_id}
 
 
 def parse_pages(page_mode: str, page_range_str: str, total_pages: int) -> List[int]:
@@ -237,7 +481,12 @@ def run_extraction_worker(job: ExtractionJob):
     """Background worker executing the extraction pipeline."""
     job.start_time = time.time()
     job.status = "running"
-    job.add_log(f"Extraction job started. Processing {len(job.pages)} pages from {os.path.basename(job.pdf_path)}...")
+    source_label = (
+        f"{len(job.image_paths)} image(s)"
+        if job.image_paths
+        else f"{len(job.pages)} pages from {os.path.basename(job.pdf_path or '')}"
+    )
+    job.add_log(f"Extraction job started. Processing {source_label}...")
 
     try:
         extractor = CKLGradeExtractor(
@@ -247,13 +496,21 @@ def run_extraction_worker(job: ExtractionJob):
         )
         job.extractor = extractor
 
-        extractor.process_pdf(
-            pdf_path=job.pdf_path,
-            pages=job.pages,
-            on_progress=lambda p: job.push_progress(p),
-            on_row=lambda r: job.push_row(r),
-            on_log=lambda l: job.add_log(l),
-        )
+        if job.image_paths:
+            extractor.process_images(
+                image_paths=job.image_paths,
+                on_progress=lambda p: job.push_progress(p),
+                on_row=lambda r: job.push_row(r),
+                on_log=lambda l: job.add_log(l),
+            )
+        else:
+            extractor.process_pdf(
+                pdf_path=job.pdf_path,
+                pages=job.pages,
+                on_progress=lambda p: job.push_progress(p),
+                on_row=lambda r: job.push_row(r),
+                on_log=lambda l: job.add_log(l),
+            )
 
         if extractor.is_cancelled:
             job.finish(status="cancelled")
@@ -270,23 +527,42 @@ def run_extraction_worker(job: ExtractionJob):
 
 @app.post("/api/process")
 async def start_process(req: ProcessRequest):
-    if not os.path.exists(req.pdf_path):
-        raise HTTPException(status_code=404, detail="PDF file not found.")
-
-    doc = fitz.open(req.pdf_path)
-    total_doc_pages = len(doc)
-    doc.close()
-
-    target_pages = parse_pages(req.page_mode, req.page_range or "", total_doc_pages)
-
     job_id = str(uuid.uuid4())[:8]
-    job = ExtractionJob(
-        job_id=job_id,
-        pdf_path=req.pdf_path,
-        search_text=req.search_text.strip() if req.search_text else "",
-        pages=target_pages,
-        zoom=req.zoom or 2.5,
-    )
+
+    if req.image_batch_id:
+        batch_dir = resolve_batch_dir(req.image_batch_id, create=False)
+        image_items = list_batch_images(batch_dir, req.image_batch_id)
+        if not image_items:
+            raise HTTPException(status_code=400, detail="Image batch is empty. Upload or fetch images first.")
+        image_paths = [os.path.join(batch_dir, item["name"]) for item in image_items]
+        target_pages = list(range(1, len(image_paths) + 1))
+        job = ExtractionJob(
+            job_id=job_id,
+            pdf_path=None,
+            search_text=req.search_text.strip() if req.search_text else "",
+            pages=target_pages,
+            zoom=req.zoom or 2.5,
+            image_paths=image_paths,
+        )
+    elif req.pdf_path:
+        pdf_path = resolve_pdf_path(req.pdf_path)
+
+        doc = fitz.open(pdf_path)
+        total_doc_pages = len(doc)
+        doc.close()
+
+        target_pages = parse_pages(req.page_mode, req.page_range or "", total_doc_pages)
+
+        job = ExtractionJob(
+            job_id=job_id,
+            pdf_path=pdf_path,
+            search_text=req.search_text.strip() if req.search_text else "",
+            pages=target_pages,
+            zoom=req.zoom or 2.5,
+        )
+    else:
+        raise HTTPException(status_code=400, detail="Provide either pdf_path or image_batch_id.")
+
     job.loop = asyncio.get_event_loop()
     JOBS[job_id] = job
 

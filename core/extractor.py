@@ -1,5 +1,7 @@
 import os
 import re
+import sys
+import shutil
 import cv2
 import fitz
 import numpy as np
@@ -9,7 +11,15 @@ from typing import Callable, Dict, List, Optional, Any
 # ============================================================
 # TESSERACT AUTO-DETECTION & ENVIRONMENT SETUP
 # ============================================================
+CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
+PROJECT_ROOT = (
+    os.path.dirname(sys.executable)
+    if getattr(sys, "frozen", False)
+    else os.path.dirname(CURRENT_DIR)
+)
+
 TESSERACT_CANDIDATES = [
+    os.path.join(PROJECT_ROOT, "tesseract", "tesseract.exe"),
     r"C:\Program Files\Tesseract-OCR\tesseract.exe",
     r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
     r"C:\Users\MSI\AppData\Local\Programs\Tesseract-OCR\tesseract.exe",
@@ -17,20 +27,17 @@ TESSERACT_CANDIDATES = [
     r"D:\Tesseract-OCR\tesseract.exe",
 ]
 
-import shutil
-
-# Set tesseract binary
-if shutil.which("tesseract"):
+# Set tesseract binary (prefer bundled portable tesseract first)
+_found_tess = False
+for path in TESSERACT_CANDIDATES:
+    if os.path.exists(path):
+        pytesseract.pytesseract.tesseract_cmd = path
+        _found_tess = True
+        break
+if not _found_tess and shutil.which("tesseract"):
     pytesseract.pytesseract.tesseract_cmd = shutil.which("tesseract")
-else:
-    for path in TESSERACT_CANDIDATES:
-        if os.path.exists(path):
-            pytesseract.pytesseract.tesseract_cmd = path
-            break
 
 # Workspace tessdata path
-CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
-PROJECT_ROOT = os.path.dirname(CURRENT_DIR)
 LOCAL_TESSDATA = os.path.join(PROJECT_ROOT, "tessdata")
 
 if os.path.exists(LOCAL_TESSDATA):
@@ -63,6 +70,7 @@ COLUMNS = [
 ]
 
 ADDRESS_COL = 3
+KHMER_ONLY_COLS = {1, 2, 3, 12}
 GRADE_COLS = [5, 6, 7, 8, 9, 10, 11]
 RESULT_COL = 12
 FINAL_GRADE_COL = 13
@@ -85,10 +93,16 @@ def ocr_cell(cell: np.ndarray, ocr_lang: str = "khm+eng") -> str:
         return ""
     try:
         gray = cv2.cvtColor(cell, cv2.COLOR_BGR2GRAY)
+        h, w = gray.shape
+        if h > 10 and w > 10:
+            gray = gray[2:h - 2, 2:w - 2]
         gray = cv2.resize(gray, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
         gray = cv2.normalize(gray, None, 0, 255, cv2.NORM_MINMAX)
-        text = pytesseract.image_to_string(gray, lang=ocr_lang, config="--psm 7")
-        return clean_text(text)
+        blur = cv2.GaussianBlur(gray, (0, 0), 1.2)
+        sharp = cv2.addWeighted(gray, 1.4, blur, -0.4, 0)
+        padded = cv2.copyMakeBorder(sharp, 16, 16, 20, 20, cv2.BORDER_CONSTANT, value=255)
+        text = pytesseract.image_to_string(padded, lang=ocr_lang, config="--psm 7")
+        return clean_text(text).strip("|=_ ")
     except Exception:
         return ""
 
@@ -322,12 +336,26 @@ class CKLGradeExtractor:
     def cancel(self):
         self.is_cancelled = True
 
+    @staticmethod
+    def _prepare_image_for_ocr(image: np.ndarray, min_width: int = 1800, target_width: int = 2200) -> np.ndarray:
+        """Upscale smaller web/Facebook images so table lines and Khmer glyphs match PDF-render clarity."""
+        if image is None or image.size == 0:
+            return image
+        height, width = image.shape[:2]
+        if width < min_width and width > 0:
+            scale = target_width / float(width)
+            new_w = int(round(width * scale))
+            new_h = int(round(height * scale))
+            return cv2.resize(image, (new_w, new_h), interpolation=cv2.INTER_CUBIC)
+        return image
+
     def extract_matching_rows(
         self,
         image: np.ndarray,
         page_number: int,
         log_cb: Optional[Callable[[str], None]] = None,
     ) -> List[Dict[str, Any]]:
+        image = self._prepare_image_for_ocr(image)
         height, width = image.shape[:2]
 
         # 1. Detect Stream
@@ -387,7 +415,8 @@ class CKLGradeExtractor:
             address_x1 = vertical[ADDRESS_COL] + 4
             address_x2 = vertical[ADDRESS_COL + 1] - 4
             address_cell = image[y1:y2, address_x1:address_x2]
-            address_text = ocr_cell(address_cell, self.ocr_lang)
+            address_lang = "khm" if "khm" in self.ocr_lang else self.ocr_lang
+            address_text = ocr_cell(address_cell, address_lang)
 
             # Check search filter (if search_text is non-empty)
             if self.search_text and (self.search_text not in address_text):
@@ -410,6 +439,8 @@ class CKLGradeExtractor:
                 elif c == ADDRESS_COL:
                     # reuse already OCR'd address
                     val = address_text
+                elif c in KHMER_ONLY_COLS:
+                    val = ocr_cell(cell, "khm" if "khm" in self.ocr_lang else self.ocr_lang)
                 else:
                     val = ocr_cell(cell, self.ocr_lang)
 
@@ -489,4 +520,58 @@ class CKLGradeExtractor:
                     on_row(item)
 
         doc.close()
+        return all_results
+
+    def process_images(
+        self,
+        image_paths: List[str],
+        on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
+        on_row: Optional[Callable[[Dict[str, Any]], None]] = None,
+        on_log: Optional[Callable[[str], None]] = None,
+    ) -> List[Dict[str, Any]]:
+        self.reset_fallback_memory()
+        total_to_process = len(image_paths)
+        all_results: List[Dict[str, Any]] = []
+
+        if on_log:
+            on_log(f"Starting processing {total_to_process} image(s) (Filter: '{self.search_text or 'ALL'}')")
+
+        for idx, img_path in enumerate(image_paths):
+            if self.is_cancelled:
+                if on_log:
+                    on_log("Processing cancelled by user.")
+                break
+
+            page_number = idx + 1
+            if on_progress:
+                on_progress({
+                    "current": idx + 1,
+                    "total": total_to_process,
+                    "page_number": page_number,
+                    "percent": round(((idx + 1) / max(total_to_process, 1)) * 100, 1),
+                    "total_found": len(all_results),
+                })
+
+            try:
+                data = np.fromfile(img_path, dtype=np.uint8)
+                image = cv2.imdecode(data, cv2.IMREAD_COLOR)
+            except Exception as ex:
+                image = None
+                if on_log:
+                    on_log(f"Image {page_number} ({os.path.basename(img_path)}): failed to read ({ex})")
+
+            if image is None:
+                if on_log:
+                    on_log(f"Image {page_number} ({os.path.basename(img_path)}): skipped (unreadable image)")
+                continue
+
+            if on_log:
+                on_log(f"Scanning image {page_number}/{total_to_process}: {os.path.basename(img_path)}")
+
+            page_results = self.extract_matching_rows(image, page_number, on_log)
+            for item in page_results:
+                all_results.append(item)
+                if on_row:
+                    on_row(item)
+
         return all_results
