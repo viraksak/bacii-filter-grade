@@ -141,6 +141,36 @@ Run `run.bat --share` (optionally set `APP_USER` and `APP_PASSWORD` environment 
 
 ---
 
+## 📁 Project Structure
+
+```text
+bacii-filter-grade/
+├── core/
+│   ├── __init__.py          # Package exports
+│   ├── extractor.py         # Table line detection, MoEYS color grades & Khmer OCR
+│   ├── fb_fetcher.py        # Facebook post & direct image URL downloader
+│   └── export.py            # CSV (utf-8-sig) and multi-sheet Excel (.xlsx) export
+├── static/
+│   ├── index.html           # Web UI (PDF & Facebook/Image modes)
+│   ├── app.js               # Client state, SSE stream & Get FB Images bookmarklet
+│   ├── style.css            # Dark/light theme styles
+│   └── favicon.ico          # App logo & favicon
+├── tessdata/
+│   ├── khm.traineddata      # Tesseract tessdata_best Khmer model (8.1 MB)
+│   ├── eng.traineddata      # English OCR model
+│   └── osd.traineddata      # Orientation & script detection
+├── .github/workflows/
+│   └── release.yml          # Automated Windows & macOS release builds
+├── server.py                # FastAPI server & API endpoints
+├── run_app.py               # App launcher (opens browser & manages port)
+├── run.bat                  # Windows 1-click launcher
+├── build_portable.py        # PyInstaller portable Windows bundle builder
+├── Dockerfile               # Container deployment config
+└── requirements.txt         # Python dependencies
+```
+
+---
+
 ## ❓ FAQ & Troubleshooting
 
 - **Windows Defender / SmartScreen pops up when opening `BacII-Filter-Grade.exe`:**

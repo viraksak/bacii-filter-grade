@@ -46,7 +46,7 @@ jobs:
           pip install -r requirements.txt pyinstaller
       - name: Build macOS portable ZIP
         run: |
-          pyinstaller --noconfirm --clean --onedir --console --name BacII-Filter-Grade --collect-all uvicorn --collect-all fastapi --collect-all starlette --hidden-import fitz --hidden-import cv2 --hidden-import pytesseract --hidden-import openpyxl --hidden-import pandas --hidden-import httpx --hidden-import multipart --hidden-import core run_app.py
+          pyinstaller --noconfirm --clean --onedir --console --name BacII-Filter-Grade --collect-all uvicorn --collect-all fastapi --collect-all starlette --hidden-import fitz --hidden-import cv2 --hidden-import pytesseract --hidden-import openpyxl --hidden-import pandas --hidden-import httpx --hidden-import multipart --hidden-import core --exclude-module torch --exclude-module torchvision --exclude-module tensorflow --exclude-module scipy --exclude-module matplotlib --exclude-module IPython --exclude-module tkinter run_app.py
           cp -r static dist/BacII-Filter-Grade/
           cp -r tessdata dist/BacII-Filter-Grade/
           mkdir -p dist/BacII-Filter-Grade/uploads dist/BacII-Filter-Grade/exports
