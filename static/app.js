@@ -58,6 +58,7 @@
     imageFileInput: document.getElementById('image-file-input'),
     imageBatchPreview: document.getElementById('image-batch-preview'),
     imageBatchCount: document.getElementById('image-batch-count'),
+    downloadImagesBtn: document.getElementById('download-images-btn'),
     clearImagesBtn: document.getElementById('clear-images-btn'),
     imageThumbGrid: document.getElementById('image-thumb-grid'),
 
@@ -261,6 +262,9 @@
       }
     });
 
+    if (elements.downloadImagesBtn) {
+      elements.downloadImagesBtn.addEventListener('click', downloadImageBatchZip);
+    }
     elements.clearImagesBtn.addEventListener('click', clearImageBatch);
 
     // Clipboard Ctrl+V paste for images
@@ -731,8 +735,10 @@
     previewItems.forEach((img) => {
       const card = document.createElement('div');
       card.className = 'image-thumb-item';
+      const downloadUrl = `${img.preview_url}?download=1`;
       card.innerHTML = `
         <img src="${img.preview_url}" alt="${img.name}" loading="lazy">
+        <a href="${downloadUrl}" download="${img.name}" class="thumb-download-btn" title="ទាញយករូបភាពនេះ">⬇</a>
         <button type="button" class="thumb-remove-btn" title="លុបរូបភាពនេះ">&times;</button>
         <span class="thumb-name">${img.name}</span>
       `;
@@ -827,6 +833,53 @@
       renderImageBatch();
     } catch (err) {
       console.error('Failed to remove image:', err);
+    }
+  }
+
+  async function downloadImageBatchZip() {
+    if (!state.imageBatchId || !state.batchImages || state.batchImages.length === 0) {
+      showFbStatus('មិនទាន់មានរូបភាពសម្រាប់ទាញយកទេ។', 'warning');
+      return;
+    }
+
+    const btn = elements.downloadImagesBtn;
+    const origText = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '⏳ កំពុងបង្កើត ZIP...';
+    }
+    showFbStatus(`កំពុងបង្កើតឯកសារ ZIP (${state.batchImages.length} រូបភាព)...`, 'info');
+
+    try {
+      const url = `/api/batches/${encodeURIComponent(state.imageBatchId)}/download`;
+      const res = await fetch(url);
+      if (!res.ok) {
+        let detail = `HTTP ${res.status}`;
+        try {
+          const errData = await res.json();
+          if (errData && errData.detail) detail = errData.detail;
+        } catch (_) {}
+        throw new Error(detail);
+      }
+
+      const blob = await res.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = `fb_images_${state.imageBatchId}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
+
+      showFbStatus(`បានទាញយកឯកសារ fb_images_${state.imageBatchId}.zip (${state.batchImages.length} រូបភាព)!`, 'success');
+    } catch (err) {
+      showFbStatus(`បរាជ័យក្នុងការទាញយក ZIP៖ ${err.message}`, 'error');
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = origText;
+      }
     }
   }
 

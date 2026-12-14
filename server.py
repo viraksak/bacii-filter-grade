@@ -409,7 +409,7 @@ async def fetch_facebook_images(req: FetchFacebookRequest):
 
 
 @app.get("/api/batches/{batch_id}/images/{filename}")
-async def get_batch_image(batch_id: str, filename: str):
+async def get_batch_image(batch_id: str, filename: str, download: bool = False):
     batch_dir = resolve_batch_dir(batch_id, create=False)
     safe_name = os.path.basename(filename.replace("\\", "/"))
     ext = os.path.splitext(safe_name)[1].lower()
@@ -418,7 +418,37 @@ async def get_batch_image(batch_id: str, filename: str):
     full_path = os.path.realpath(os.path.join(batch_dir, safe_name))
     if os.path.dirname(full_path) != os.path.realpath(batch_dir) or not os.path.isfile(full_path):
         raise HTTPException(status_code=404, detail="Image not found.")
+    if download:
+        return FileResponse(
+            full_path,
+            filename=safe_name,
+            headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
+        )
     return FileResponse(full_path)
+
+
+@app.get("/api/batches/{batch_id}/download")
+async def download_batch_zip(batch_id: str):
+    """Download all images in a batch as a single ZIP archive."""
+    batch_dir = resolve_batch_dir(batch_id, create=False)
+    images = list_batch_images(batch_dir, batch_id)
+    if not images:
+        raise HTTPException(status_code=404, detail="No images in this batch to download.")
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_STORED) as zf:
+        for img in images:
+            full_path = os.path.join(batch_dir, img["name"])
+            if os.path.isfile(full_path):
+                zf.write(full_path, arcname=img["name"])
+    buf.seek(0)
+
+    out_name = f"fb_images_{batch_id}.zip"
+    return StreamingResponse(
+        buf,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{out_name}"'},
+    )
 
 
 @app.delete("/api/batches/{batch_id}/images/{filename}")

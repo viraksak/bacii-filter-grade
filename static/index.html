@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Kantumruy+Pro:ital,wght@0,300;0,400;0,500;0,600;0,700;1,400&family=Outfit:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/style.css?v=2">
 </head>
 <body>
   <!-- Ambient background glow elements -->
@@ -123,7 +123,10 @@
               <div id="image-batch-preview" class="image-batch-preview hidden">
                 <div class="batch-preview-header">
                   <span id="image-batch-count">0 រូបភាព</span>
-                  <button type="button" id="clear-images-btn" class="btn-text-danger">សម្អាតទាំងអស់</button>
+                  <div class="batch-header-actions">
+                    <button type="button" id="download-images-btn" class="btn-text-download" title="ទាញយករូបភាពទាំងអស់ជាឯកសារ ZIP">⬇ ទាញយក (.zip)</button>
+                    <button type="button" id="clear-images-btn" class="btn-text-danger">សម្អាតទាំងអស់</button>
+                  </div>
                 </div>
                 <div id="image-thumb-grid" class="image-thumb-grid"></div>
               </div>
@@ -412,6 +415,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=2"></script>
 </body>
 </html>
